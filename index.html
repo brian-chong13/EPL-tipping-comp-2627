@@ -1309,7 +1309,11 @@ const GAMEWEEKS = {
   13: { deadlineUTC: '2026-12-01T11:00:00Z' },
   14: { deadlineUTC: '2026-12-05T11:00:00Z' },
   15: { deadlineUTC: '2026-12-12T12:27:00Z' }, // 12 Dec: locked early at 20:27 SG/KL once all players had picked (was extended to 22:00 SG/KL)
-  16: { deadlineUTC: '2026-12-19T11:00:00Z' },
+  // 19 Dec: three players missed the 11:00 UTC deadline, so GW16 is reopened. Matches yet to kick off lock
+  // 15 min before their own kick-off (lockMinsBeforeKO). Matches already kicked off stay open (heldOpenIds)
+  // until Brian says to lock them - delete an id from heldOpenIds to lock that match.
+  // gwDeadlineMs(16) is untouched, so GW17 stays open exactly as before.
+  16: { deadlineUTC: '2026-12-19T11:00:00Z', lockMinsBeforeKO: 15, heldOpenIds: ['g16m01','g16m02','g16m03','g16m04','g16m05'] },
   17: { deadlineUTC: '2026-12-26T11:00:00Z' },
   18: { deadlineUTC: '2026-12-29T11:00:00Z' },
   19: { deadlineUTC: '2027-01-02T11:00:00Z' },
@@ -1696,6 +1700,11 @@ function isTestReset(gw) {
 // minutes before its own kick-off. Every other gameweek uses the round-wide
 // gwDeadlineMs for all its matches, same as before.
 function matchDeadlineMs(m) {
+  const gc = GAMEWEEKS[m.gw];
+  if (gc && gc.lockMinsBeforeKO != null) {
+    if ((gc.heldOpenIds || []).includes(m.id)) return Infinity;
+    return new Date(m.utc).getTime() - gc.lockMinsBeforeKO*60*1000;
+  }
   return isTestGw(m.gw) ? new Date(m.utc).getTime() - 30*60*1000 : gwDeadlineMs(m.gw);
 }
 function gwDeadlineMs(gw) {
