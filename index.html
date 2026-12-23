@@ -279,6 +279,8 @@
   /* GAMEWEEK PICKER */
   .gw-picker { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 14px; scrollbar-width: none; }
   .gw-picker::-webkit-scrollbar { display: none; }
+  .gw-picker.wrap { flex-wrap: wrap; overflow-x: visible; }
+  .gw-pill.more { border-style: dashed; white-space: nowrap; }
   .gw-pill {
     flex-shrink: 0;
     font-family: 'Bebas Neue', sans-serif;
@@ -949,6 +951,7 @@
   .picks-list { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
   .pick-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     padding: 5px 8px;
@@ -960,6 +963,14 @@
   .pick-name { color: var(--text2); flex-shrink: 0; min-width: 90px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .pick-score { font-family: 'DM Mono', monospace; color: var(--text); font-weight: 500; }
   .pick-pts { font-family: 'DM Mono', monospace; font-size: 11px; font-weight: 500; margin-left: auto; }
+  .pick-break { flex-basis: 100%; font-family: 'DM Mono', monospace; font-size: 10px; color: var(--text3); text-align: right; line-height: 1.4; }
+  .pts-breakdown { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,0.04); font-size: 12px; }
+  .pb-row { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; color: var(--text2); }
+  .pb-row .pb-val { font-family: 'DM Mono', monospace; color: var(--text); white-space: nowrap; }
+  .pb-row .pb-why { display: block; font-size: 10px; color: var(--text3); }
+  .pb-row.pb-banker { color: var(--accent3); }
+  .pb-row.pb-banker .pb-val { color: var(--accent3); }
+  .pb-row.pb-total { margin-top: 4px; padding-top: 5px; border-top: 1px solid rgba(255,255,255,0.12); font-weight: 600; color: var(--text); }
 
   .chat-star { display: none; color: var(--accent3); margin-left: 6px; font-size: 12px; }
   .chat-star.on { display: inline; }
@@ -1899,6 +1910,24 @@ function calcMatchPts(match, pred, result) {
   const bonusTotal = bonuses.reduce((s,b)=>s+b.pts, 0);
   return { base, exact, correctResult, bonuses, bonusTotal, total: base + bonusTotal };
 }
+// Itemised view of how a match's points were made up, so a bonus is never hidden inside the total.
+const BONUS_WHY = { goalfest: 'exact score in a match with 5+ goals', upset: 'severe underdog won outright', draw: 'severe underdog drew' };
+function pointsBreakdown(calc, isBanker) {
+  const items = [{ label: calc.exact ? 'Exact score' : (calc.correctResult ? 'Correct result' : 'Wrong result'), pts: calc.base, why: '' }];
+  calc.bonuses.forEach(b => items.push({ label: b.label, pts: b.pts, why: BONUS_WHY[b.key] || '' }));
+  const subtotal = calc.total;
+  const total = isBanker ? subtotal * 2 : subtotal;
+  const short = items.filter(i => i.pts > 0 || items.length === 1).map(i => `${i.label} ${i.pts}`).join(' + ');
+  const shortText = isBanker ? `(${short}) x2` : short;
+  return { items, subtotal, total, banked: isBanker ? subtotal : 0, shortText };
+}
+function breakdownHtml(calc, isBanker) {
+  const b = pointsBreakdown(calc, isBanker);
+  const rows = b.items.map(i => `<div class="pb-row"><span>${escapeHtml(i.label)}${i.why ? `<span class="pb-why">${escapeHtml(i.why)}</span>` : ''}</span><span class="pb-val">+${i.pts}</span></div>`);
+  if (isBanker) rows.push(`<div class="pb-row pb-banker"><span>★ Banker x2<span class="pb-why">doubles the points above</span></span><span class="pb-val">+${b.banked}</span></div>`);
+  rows.push(`<div class="pb-row pb-total"><span>Total</span><span class="pb-val">${b.total} pts</span></div>`);
+  return `<div class="pts-breakdown">${rows.join('')}</div>`;
+}
 function bankersUsedCount(playerKey) {
   const db = getDB();
   const picks = (db.bankerPick && db.bankerPick[playerKey]) || {};
@@ -2297,6 +2326,29 @@ function renderGwPicker(elId, selected, onClick, gwList) {
   el.querySelectorAll('.gw-pill').forEach(pill => { pill.onclick = () => onClick(Number(pill.getAttribute('data-gw'))); });
 }
 
+// Newest gameweek first; only the latest `keep` are shown, every earlier one folds behind a
+// toggle. If the selected gameweek is an older one the list stays open so it is never hidden.
+const _gwPickerOpen = {};
+function renderGwPickerCollapsed(elId, selected, onClick, gwList, keep) {
+  const gws = (gwList || allGws()).slice().sort((a, b) => b - a);
+  const el = document.getElementById(elId);
+  const hidden = gws.slice(keep);
+  const expanded = !!_gwPickerOpen[elId] || hidden.includes(selected);
+  const shown = expanded ? gws : gws.slice(0, keep);
+  const pill = gw => `<div class="gw-pill ${gw===selected?'active':''} ${isTestGw(gw)?'test':''}" data-gw="${gw}">GW${gw}${isTestGw(gw)?'<span class="gw-sub">test</span>':''}</div>`;
+  let html = shown.map(pill).join('');
+  const forced = hidden.includes(selected);
+  if (hidden.length && !forced) html += `<div class="gw-pill more" data-more="1">${expanded ? 'Fewer ▴' : `Earlier (${hidden.length}) ▾`}</div>`;
+  el.classList.toggle('wrap', expanded);
+  el.innerHTML = html;
+  el.querySelectorAll('.gw-pill[data-gw]').forEach(pl => { pl.onclick = () => onClick(Number(pl.getAttribute('data-gw'))); });
+  const more = el.querySelector('[data-more]');
+  if (more) more.onclick = () => {
+    _gwPickerOpen[elId] = !expanded;
+    renderGwPickerCollapsed(elId, selected, onClick, gwList, keep);
+  };
+}
+
 // ─── COUNTDOWN ────────────────────────────────────────────────────────────────
 function tickCountdowns() {
   document.querySelectorAll('.countdown[data-deadline]').forEach(el => {
@@ -2368,7 +2420,7 @@ function renderLeaderboard() {
 let selectedGw = null;
 function renderPredictions() {
   if (selectedGw === null || !openGws().includes(selectedGw)) selectedGw = defaultGw();
-  renderGwPicker('gwPicker', selectedGw, (gw) => { selectedGw = gw; renderPredictions(); }, openGws());
+  renderGwPickerCollapsed('gwPicker', selectedGw, (gw) => { selectedGw = gw; renderPredictions(); }, openGws(), 2);
 
   const banner = document.getElementById('predTestBanner');
   if (isTestGw(selectedGw) && !isTestReset(selectedGw)) {
@@ -2450,11 +2502,7 @@ function renderMatchCard(m, pred, result, showPredInput) {
     if (result) {
       const calc = pred ? calcMatchPts(m, pred, result) : null;
       let bonusHtml = '';
-      if (calc) {
-        const chips = calc.bonuses.map(b => `<span class="bonus-chip chip-${b.key==='goalfest'?'goalfest':b.key==='upset'?'upset':'draw'}">${b.label} +${b.pts}</span>`);
-        if (isBanker) chips.push('<span class="bonus-chip chip-banker">★ Banker ×2</span>');
-        if (chips.length) bonusHtml = `<div class="bonus-chips">${chips.join('')}</div>`;
-      }
+      if (calc) bonusHtml = breakdownHtml(calc, isBanker);
       predSection = `<div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
         <span class="pred-label">Your prediction:</span>
         <span style="font-family:'DM Mono',monospace;font-size:13px;color:${pred?'var(--text)':'var(--text3)'};">${pred ? `${pred.home} - ${pred.away}` : 'No prediction'}</span>
@@ -2538,7 +2586,7 @@ function renderPicksSection(m) {
       const calc = calcMatchPts(m, pr, result);
       const pts = calc ? (usedBanker ? calc.total * 2 : calc.total) : 0;
       const color = calc && calc.exact ? 'var(--accent3)' : (calc && calc.correctResult ? 'var(--green)' : 'var(--text3)');
-      ptsHtml = `<span class="pick-pts" style="color:${color};">${pts} pts</span>`;
+      ptsHtml = `<span class="pick-pts" style="color:${color};">${pts} pts</span>` + (calc ? `<span class="pick-break">${escapeHtml(pointsBreakdown(calc, usedBanker).shortText)}</span>` : '');
     }
     return `<div class="pick-row ${player===currentUser.name?'pick-me':''}"><span class="pick-name">${escapeHtml(player)}${bankerBadge}</span><span class="pick-score">${pr.home}-${pr.away}</span>${ptsHtml}</div>`;
   });
