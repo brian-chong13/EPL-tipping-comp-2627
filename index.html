@@ -1007,7 +1007,13 @@
 <!-- LOADING -->
 <div id="loadingScreen" class="loading-screen">
   <div class="loading-logo">EPL<span>26/27</span></div>
-  <div class="spinner"></div>
+  <div class="spinner" id="bootSpinner"></div>
+  <div id="bootError" style="display:none;max-width:340px;margin:18px auto 0;padding:0 16px;text-align:center;font-size:14px;line-height:1.5">
+    <div style="font-weight:600;margin-bottom:6px">The app could not start</div>
+    <div id="bootErrorMsg" style="opacity:.75;word-break:break-word;margin-bottom:14px"></div>
+    <button type="button" onclick="location.reload()" style="padding:10px 16px;margin:4px;border-radius:8px;border:0;background:var(--accent);color:#000;font-weight:600">Try again</button>
+    <button type="button" onclick="clearAppStorage();location.reload()" style="padding:10px 16px;margin:4px;border-radius:8px;border:1px solid #666;background:transparent;color:inherit">Clear saved data and retry</button>
+  </div>
 </div>
 
 <!-- SETUP (first run) -->
@@ -1837,7 +1843,7 @@ async function loadSnapshots() {
     }
   } catch {}
   try {
-    const res = await fetch(SNAPSHOTS_URL, { cache: 'no-store' });
+    const res = await fetchWithTimeout(SNAPSHOTS_URL, { cache: 'no-store' }, 5000);
     if (res.ok) {
       const data = await res.json();
       RANKING_SNAPSHOTS = data;
@@ -2021,11 +2027,18 @@ async function withRetry(fn, label) {
   }
   throw new Error((label || 'Network') + ' failed after retries: ' + (lastErr && lastErr.message));
 }
+function fetchWithTimeout(url, opts, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  return fetch(url, Object.assign({}, opts, { signal: ctl.signal }))
+    .catch(e => { throw (e && e.name === 'AbortError') ? new Error('Request timed out after ' + Math.round(ms/1000) + 's') : e; })
+    .finally(() => clearTimeout(t));
+}
 async function fetchDB() {
   const cfg = getConfig();
   if (!cfg) return null;
   return withRetry(async () => {
-    const res = await fetch(`https://api.jsonbin.io/v3/b/${cfg.binId}/latest`, { headers: { 'X-Master-Key': cfg.masterKey } });
+    const res = await fetchWithTimeout(`https://api.jsonbin.io/v3/b/${cfg.binId}/latest`, { headers: { 'X-Master-Key': cfg.masterKey } }, 12000);
     if (!res.ok) throw new Error('JSONBin fetch failed: ' + res.status);
     const data = await res.json();
     return data.record || {};
@@ -2117,7 +2130,9 @@ async function doLogin() {
   const errEl = document.getElementById('authError');
   errEl.style.display = 'none';
   if (!name || !pin) { errEl.textContent = 'Enter your name and PIN.'; errEl.style.display='block'; return; }
-  const db = await loadDB(true);
+  let db;
+  try { db = await loadDB(true); }
+  catch (e) { errEl.textContent = 'Could not reach the server. Check your connection and try again.'; errEl.style.display='block'; return; }
   const key = normName(name);
   const player = db && db.players && db.players[key];
   if (!player || player.pin !== hashPin(pin)) { errEl.textContent = 'Name or PIN not recognised.'; errEl.style.display='block'; return; }
@@ -2189,34 +2204,61 @@ async function runSetup() {
 
 // ─── BOOT ─────────────────────────────────────────────────────────────────────
 function show(id, visible) { document.getElementById(id).style.display = visible ? 'block' : 'none'; }
+function clearAppStorage() {
+  ['epl2627_session', 'epl2627_db_cache', 'epl2627_snapshots_cache'].forEach(k => { try { localStorage.removeItem(k); } catch {} });
+}
+let _bootDone = false;
+function showBootError(e) {
+  console.error('EPL boot error:', e);
+  _bootDone = true;
+  ['setupScreen', 'authScreen', 'appScreen'].forEach(id => show(id, false));
+  show('loadingScreen', true);
+  document.getElementById('bootSpinner').style.display = 'none';
+  document.getElementById('bootErrorMsg').textContent = String((e && e.message) || e || 'Unknown error');
+  document.getElementById('bootError').style.display = 'block';
+}
 async function bootApp() {
-  const cfg = getConfig();
-  if (!cfg) {
-    if (EMBEDDED_CONFIG.masterKey && EMBEDDED_CONFIG.binId) {
-      document.getElementById('setupMasterKey').value = EMBEDDED_CONFIG.masterKey;
-      document.getElementById('setupBinId').value = EMBEDDED_CONFIG.binId;
+  try {
+    if (/[?&]reset=1\b/.test(location.search)) {
+      clearAppStorage();
+      history.replaceState(null, '', location.pathname);
     }
-    show('loadingScreen', false); show('setupScreen', true); return;
-  }
-  await Promise.all([loadDB(), loadSnapshots()]);
-  const sess = getSession();
-  if (sess) {
-    const db = getDB();
-    if (db.players && db.players[sess.key || normName(sess.name)]) {
-      const p = db.players[sess.key || normName(sess.name)];
-      currentUser = { name: p.name, key: sess.key || normName(sess.name), isAdmin: !!p.isAdmin };
-      bootAppScreen(); return;
+    setTimeout(() => { if (!_bootDone) showBootError(new Error('Start-up is taking too long. Check your connection, then tap Try again.')); }, 25000);
+    const cfg = getConfig();
+    if (!cfg) {
+      if (EMBEDDED_CONFIG.masterKey && EMBEDDED_CONFIG.binId) {
+        document.getElementById('setupMasterKey').value = EMBEDDED_CONFIG.masterKey;
+        document.getElementById('setupBinId').value = EMBEDDED_CONFIG.binId;
+      }
+      _bootDone = true;
+      show('loadingScreen', false); show('setupScreen', true); return;
     }
+    await Promise.all([loadDB(), loadSnapshots()]);
+    const sess = getSession();
+    const sKey = (sess && typeof sess === 'object') ? (sess.key || (sess.name ? normName(String(sess.name)) : null)) : null;
+    if (sKey) {
+      const db = getDB();
+      if (db.players && db.players[sKey]) {
+        const p = db.players[sKey];
+        currentUser = { name: p.name, key: sKey, isAdmin: !!p.isAdmin };
+        bootAppScreen(); return;
+      }
+    }
+    if (sess) clearSession();
+    _bootDone = true;
+    show('loadingScreen', false); show('authScreen', true);
+  } catch (e) {
+    showBootError(e);
   }
-  show('loadingScreen', false); show('authScreen', true);
 }
 function bootAppScreen() {
+  _bootDone = true;
   show('loadingScreen', false); show('setupScreen', false); show('authScreen', false); show('appScreen', true);
   document.getElementById('headerName').textContent = currentUser.name;
   document.getElementById('headerAvatar').textContent = initials(currentUser.name);
   document.getElementById('headerAvatar').classList.toggle('admin', currentUser.isAdmin);
   document.getElementById('adminNavTab').style.display = isAdmin() ? 'block' : 'none';
-  showPage('leaderboard');
+  try { showPage('leaderboard'); } catch (e) { showBootError(e); return; }
   setInterval(tickCountdowns, 1000);
   setInterval(pollChat, 5 * 60 * 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChat(); });
