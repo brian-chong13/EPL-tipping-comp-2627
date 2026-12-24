@@ -2329,23 +2329,28 @@ function renderGwPicker(elId, selected, onClick, gwList) {
 // Newest gameweek first; only the latest `keep` are shown, every earlier one folds behind a
 // toggle. If the selected gameweek is an older one the list stays open so it is never hidden.
 const _gwPickerOpen = {};
-function renderGwPickerCollapsed(elId, selected, onClick, gwList, keep) {
+function renderGwPickerCollapsed(elId, selected, onClick, gwList, keep, anchor) {
   const gws = (gwList || allGws()).slice().sort((a, b) => b - a);
   const el = document.getElementById(elId);
-  const hidden = gws.slice(keep);
+  // `anchor` is the gameweek the list is built around (default: the newest); it and the one
+  // before it stay visible. Anything newer than the anchor (admin planning ahead) folds away too.
+  const at = Math.max(0, gws.indexOf(anchor === undefined ? gws[0] : anchor));
+  const visible = gws.slice(at, at + keep);
+  const hidden = gws.filter(g => !visible.includes(g));
+  const hasLater = hidden.some(g => g > visible[0]);
   const expanded = !!_gwPickerOpen[elId] || hidden.includes(selected);
-  const shown = expanded ? gws : gws.slice(0, keep);
+  const shown = expanded ? gws : visible;
   const pill = gw => `<div class="gw-pill ${gw===selected?'active':''} ${isTestGw(gw)?'test':''}" data-gw="${gw}">GW${gw}${isTestGw(gw)?'<span class="gw-sub">test</span>':''}</div>`;
   let html = shown.map(pill).join('');
   const forced = hidden.includes(selected);
-  if (hidden.length && !forced) html += `<div class="gw-pill more" data-more="1">${expanded ? 'Fewer ▴' : `Earlier (${hidden.length}) ▾`}</div>`;
+  if (hidden.length && !forced) html += `<div class="gw-pill more" data-more="1">${expanded ? 'Fewer ▴' : `${hasLater ? 'More' : 'Earlier'} (${hidden.length}) ▾`}</div>`;
   el.classList.toggle('wrap', expanded);
   el.innerHTML = html;
   el.querySelectorAll('.gw-pill[data-gw]').forEach(pl => { pl.onclick = () => onClick(Number(pl.getAttribute('data-gw'))); });
   const more = el.querySelector('[data-more]');
   if (more) more.onclick = () => {
     _gwPickerOpen[elId] = !expanded;
-    renderGwPickerCollapsed(elId, selected, onClick, gwList, keep);
+    renderGwPickerCollapsed(elId, selected, onClick, gwList, keep, anchor);
   };
 }
 
@@ -2646,7 +2651,7 @@ async function toggleBanker(matchId, gw) {
 let schedSelectedGw = null;
 function renderSchedule() {
   if (schedSelectedGw === null || !openGws().includes(schedSelectedGw)) schedSelectedGw = defaultGw();
-  renderGwPicker('schedGwPicker', schedSelectedGw, (gw) => { schedSelectedGw = gw; renderSchedule(); }, openGws());
+  renderGwPickerCollapsed('schedGwPicker', schedSelectedGw, (gw) => { schedSelectedGw = gw; renderSchedule(); }, openGws(), 2);
   const db = getDB();
   const matches = MATCHES.filter(m => m.gw === schedSelectedGw).map(effectiveMatch).filter(m => m.inComp).sort((a,b)=>new Date(a.utc)-new Date(b.utc));
   let html = '';
@@ -2752,7 +2757,7 @@ let adminSelectedGw = null;
 function renderAdminMatches() {
   if (!isAdmin()) return;
   if (adminSelectedGw === null || !allGws().includes(adminSelectedGw)) adminSelectedGw = defaultAdminGw();
-  renderGwPicker('adminGwPicker', adminSelectedGw, (gw) => { adminSelectedGw = gw; renderAdminMatches(); });
+  renderGwPickerCollapsed('adminGwPicker', adminSelectedGw, (gw) => { adminSelectedGw = gw; renderAdminMatches(); }, allGws(), 2, defaultAdminGw());
   const search = (document.getElementById('adminMatchSearch').value||'').toLowerCase();
   const all = MATCHES.filter(m => m.gw === adminSelectedGw).map(effectiveMatch);
   const inCompCount = all.filter(m => m.inComp).length;
